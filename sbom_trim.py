@@ -33,19 +33,15 @@ TOOL_NAME = "sbom_trim"
 SUPPORTED_SPECS = ("1.4", "1.5", "1.6")
 REDACTED_NAME = "REDACTED"
 REDACTED_PROPERTY = "external:redacted"
-# Kept on a redacted placeholder; anything else can identify it.
 REDACT_KEEP_FIELDS = ("type", "scope", "components")
 
-# Veracode-specific component properties (observed in Veracode SCA exports).
 VC_MATCH_TYPE = "Match Type"
 VC_UNMATCHED = "Unmatched"
 VC_FILE_PATH = "File Path"
 VC_SCAN_TYPE = "veracode:scan_type"
-# Path props that can name an outer file: Veracode "File Path", Syft location/virtualPath.
 SYFT_VIRTUAL_PATH = "syft:metadata:virtualPath"
 SYFT_LOCATION_RE = re.compile(r"^syft:location:\d+:path$")
 
-# bom-ref keys (1.4-1.6) for the generic ref clean-up of sections not rewritten explicitly.
 REF_KEYS = frozenset({
     "ref", "dependsOn", "provides", "assemblies", "dependencies", "vulnerabilities",
     "subjects", "target", "claims", "counterClaims", "evidence", "counterEvidence",
@@ -67,9 +63,6 @@ class TrimError(Exception):
     """Input or option error that should stop the run with a clear message."""
 
 
-# --------------------------------------------------------------------------- #
-# Patterns
-# --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True)
@@ -105,9 +98,6 @@ def match_component(comp: Dict[str, Any], patterns: List[Pattern]) -> Optional[P
     return None
 
 
-# --------------------------------------------------------------------------- #
-# Loading and Veracode helpers
-# --------------------------------------------------------------------------- #
 
 
 def load_bom(path: str) -> Dict[str, Any]:
@@ -122,7 +112,6 @@ def read_bom(path: str) -> Tuple[Dict[str, Any], str]:
             raw = fh.read()
     except OSError as exc:
         raise TrimError(f"cannot read {path}: {exc}") from exc
-    # PowerShell `>` writes UTF-16; honour BOMs, default UTF-8.
     if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
         enc = "utf-32"
     elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -145,7 +134,7 @@ def read_bom(path: str) -> Tuple[Dict[str, Any], str]:
     else:
         try:
             bom = json.loads(text, parse_constant=_reject_constant)
-        except ValueError as exc:  # JSONDecodeError, >4300-digit ints, NaN/Infinity
+        except ValueError as exc:
             raise TrimError(f"input is not valid JSON: {exc}") from exc
         except RecursionError as exc:
             raise TrimError("input JSON is nested too deeply") from exc
@@ -184,9 +173,7 @@ def _is_ascii_digits(s: str) -> bool:
     return s.isascii() and s.isdigit()
 
 
-MAX_NESTING = 64  # nested components; real SBOMs use < 5
-# Whole-document JSON depth: 64 nested components use ~130 levels. Deeper input
-# would overflow recursion in deepcopy/jsonschema/XML output.
+MAX_NESTING = 64
 MAX_DEPTH = 2 * MAX_NESTING + 40
 
 
@@ -279,22 +266,14 @@ def _check_shape(bom: Dict[str, Any]) -> None:
             need(isinstance(a.get("ref"), str), f"{pa}.ref", "a string")
 
 
-# --------------------------------------------------------------------------- #
-# CycloneDX XML <-> JSON model (stdlib only)
-# Mapped per the 1.4-1.6 XSDs. Unmapped sections (modelCard, formulation, ...)
-# use a generic mapping; if one breaks, validation fails and nothing is written.
-# --------------------------------------------------------------------------- #
 
 CDX_NS = "http://cyclonedx.org/schema/bom/"
-# Prolog items allowed before the root element: whitespace/BOM, XML declaration, PIs, comments.
 _XML_PROLOG_SKIP = re.compile(r"(?:[\s\ufeff]|<\?.*?\?>|<!--.*?-->)*", re.S)
-# XML 1.0 NCName (element names without a prefix).
 _NC_START = ("A-Z_a-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02ff\u0370-\u037d\u037f-\u1fff"
              "\u200c\u200d\u2070-\u218f\u2c00-\u2fef\u3001-\ud7ff\uf900-\ufdcf\ufdf0-\ufffd"
              "\U00010000-\U000effff")
 _XML_NCNAME = re.compile(f"[{_NC_START}][{_NC_START}\\-.0-9\u00b7\u0300-\u036f\u203f\u2040]*")
 
-# wrapper element -> item element (both directions)
 XML_ITEMS = {
     "components": "component", "services": "service", "externalReferences": "reference",
     "dependencies": "dependency", "compositions": "composition", "properties": "property",
@@ -307,12 +286,9 @@ XML_ITEMS = {
     "individuals": "individual", "supportingMaterial": "attachment", "affects": "target",
     "occurrences": "occurrence", "frames": "frame", "methods": "method",
 }
-# JSON key -> XML wrapper where names differ, per parent kind
 XML_RENAME = {"analysis": {"response": "responses"}}
-XML_ATTR_TYPES = {"tagVersion": int, "patch": bool}  # typed XML attributes (swid)
-# wrappers whose items are bare refs: <assembly ref="x"/> <-> "x"
+XML_ATTR_TYPES = {"tagVersion": int, "patch": bool}
 XML_REF_ITEMS = {"assemblies": "assembly", "subjects": "subject"}
-# parent -> {element: list key} for repeated elements that have no wrapper
 XML_UNWRAPPED = {
     "org": {"url": "url", "contact": "contact"},
     "dependency": {"dependency": "dependsOn", "provides": "provides"},
@@ -330,11 +306,10 @@ XML_ATTRS = {
     "text": ("content-type", "encoding"), "attachment": ("content-type", "encoding"),
 }
 XML_TEXT_KEY = {"property": "value", "hash": "content", "classification": "classification"}
-XML_ATTR_JSON = {"content-type": "contentType"}  # XML attr -> JSON key when they differ
+XML_ATTR_JSON = {"content-type": "contentType"}
 XML_INT = {"cwe"}
 XML_FLOAT = {"score", "confidence"}
 XML_BOOL = {"modified", "authenticated", "x-trust-boundary"}
-# Element order (XSD sequences). Unlisted keys keep input order after these.
 XML_ORDER = {
     "bom": ("metadata", "components", "services", "externalReferences", "dependencies",
             "compositions", "properties", "vulnerabilities", "annotations", "formulation",
@@ -425,7 +400,6 @@ def _el_to_json(el: Any, parent: str, spec: str) -> Any:
                 attrs[k] = attrs[k] == "true" if typ is bool else _scalar("cwe", attrs[k])
     if "version" in attrs and tag == "bom":
         attrs["version"] = int(attrs["version"]) if _is_ascii_digits(attrs["version"]) else attrs["version"]
-    # attachedText: always an object in JSON
     if tag in ("text", "attachment") and parent in ("license", "note", "diff", "supportingMaterial"):
         return {**attrs, "content": text}
     if not children:
@@ -433,7 +407,7 @@ def _el_to_json(el: Any, parent: str, spec: str) -> Any:
             if text or tag in XML_TEXT_KEY:
                 attrs[XML_TEXT_KEY.get(tag, "content")] = _scalar(tag, text)
             return attrs
-        if kind in XML_ORDER and not text.strip():  # empty object, e.g. <supplier/>
+        if kind in XML_ORDER and not text.strip():
             return {}
         return _scalar(tag, text)
     out: Dict[str, Any] = dict(attrs)
@@ -442,7 +416,7 @@ def _el_to_json(el: Any, parent: str, spec: str) -> Any:
         ctag = _local(child.tag)
         if ctag in unwrapped:
             key = unwrapped[ctag]
-            if kind == "dependency":  # <dependency ref="x"/> -> "x"
+            if kind == "dependency":
                 out.setdefault(key, []).append(child.get("ref", ""))
             else:
                 out.setdefault(key, []).append(_el_to_json(child, tag, spec))
@@ -454,11 +428,11 @@ def _el_to_json(el: Any, parent: str, spec: str) -> Any:
 
 def _child_to_json(child: Any, ctag: str, tag: str, kind: str, spec: str) -> Any:
     items = list(child)
-    if ctag == "data" and kind == "service":  # <classification flow="x">PII</classification>
+    if ctag == "data" and kind == "service":
         return [{"flow": i.get("flow", ""), "classification": i.text or ""}
                 if _local(i.tag) == "classification" else _el_to_json(i, "data", spec)
                 for i in items]
-    if ctag == "licenses":  # <license>/<expression> -> {"license": {...}} / {"expression": ...}
+    if ctag == "licenses":
         res = []
         for it in items:
             itag = _local(it.tag)
@@ -467,7 +441,7 @@ def _child_to_json(child: Any, ctag: str, tag: str, kind: str, spec: str) -> Any
             else:
                 res.append({"license": _el_to_json(it, "licenses", spec)})
         return res
-    if ctag == "tools":  # legacy <tool> list vs 1.5+ {components, services}
+    if ctag == "tools":
         if items and all(_local(i.tag) == "tool" for i in items):
             return [_el_to_json(i, "tools", spec) for i in items]
         return {_local(i.tag): [_el_to_json(g, _local(i.tag), spec) for g in i] for i in items}
@@ -481,7 +455,7 @@ def _child_to_json(child: Any, ctag: str, tag: str, kind: str, spec: str) -> Any
         return [_el_to_json(i, "notes", spec) for i in items]
     if ctag == "references" and kind == "issue":
         return [i.text or "" for i in items]
-    if ctag == "identity" and spec == "1.6":  # 1.6 made identity an array (unwrapped)
+    if ctag == "identity" and spec == "1.6":
         return [_el_to_json(child, tag, spec)]
     if ctag in XML_ITEMS and (items or not child.attrib):
         return [_el_to_json(i, ctag, spec) for i in items]
@@ -491,13 +465,10 @@ def _child_to_json(child: Any, ctag: str, tag: str, kind: str, spec: str) -> Any
 def xml_to_bom(text: str) -> Dict[str, Any]:
     """CycloneDX 1.4-1.6 XML -> JSON-model dict."""
 
-    # No XXE / billion laughs: a DOCTYPE (and so any ENTITY) can only sit in the
-    # prolog, so refuse any "<!" markup there (any case). Expat rejects it later on.
     rest = text[_XML_PROLOG_SKIP.match(text).end():]  # type: ignore[union-attr]
     if rest.startswith("<!"):
         raise TrimError("input XML has a DOCTYPE/ENTITY declaration; refusing to parse")
     try:
-        # Parse the decoded str: bytes would clash with a declared encoding="UTF-16".
         root = ET.fromstring(text)
     except ET.ParseError as exc:
         raise TrimError(f"input is not valid XML: {exc}") from exc
@@ -620,7 +591,7 @@ def _json_child(el: Any, key: str, val: Any, tag: str, kind: str, ns: str) -> No
             for item in val:
                 ET.SubElement(wrap, q + "text").text = str(item.get("text", ""))
             return
-        if key == "identity":  # 1.6 array: repeated <identity>
+        if key == "identity":
             for item in val:
                 _json_to_el(el, key, item, tag, ns)
             return
@@ -643,7 +614,7 @@ def bom_to_xml(bom: Dict[str, Any], indent: int = 2) -> str:
     _json_to_el(holder, "bom", body, "", ns)
     root = holder[0]
     prefix = f"{{{ns}}}"
-    for el in root.iter():  # JSON keys become tags; ElementTree does not check names
+    for el in root.iter():
         name = el.tag[len(prefix):] if el.tag.startswith(prefix) else el.tag
         if not (el.tag.startswith(prefix) and _XML_NCNAME.fullmatch(name)):
             raise ValueError(f"{name!r} is not a valid XML element name")
@@ -656,7 +627,6 @@ def bom_to_xml(bom: Dict[str, Any], indent: int = 2) -> str:
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + text + "\n"
 
 
-# XML 1.0 forbids most C0 controls, surrogates and U+FFFE/U+FFFF.
 _XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
@@ -701,9 +671,6 @@ def sbom_generator(bom: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-# --------------------------------------------------------------------------- #
-# Graph helpers
-# --------------------------------------------------------------------------- #
 
 
 def iter_components(
@@ -770,9 +737,6 @@ def reachable(graph: Dict[str, List[str]], starts: Set[str], blocked: Set[str]) 
     return seen
 
 
-# --------------------------------------------------------------------------- #
-# Options, report and run state
-# --------------------------------------------------------------------------- #
 
 
 @dataclass
@@ -796,9 +760,9 @@ class Report:
 
     before: Dict[str, int] = field(default_factory=dict)
     after: Dict[str, int] = field(default_factory=dict)
-    removed: List[Tuple[str, str]] = field(default_factory=list)  # (name@version, rule)
-    redacted: List[Tuple[str, str]] = field(default_factory=list)  # (name@version, rule)
-    removed_vulnerabilities: List[Tuple[str, str]] = field(default_factory=list)  # (id, reason)
+    removed: List[Tuple[str, str]] = field(default_factory=list)
+    redacted: List[Tuple[str, str]] = field(default_factory=list)
+    removed_vulnerabilities: List[Tuple[str, str]] = field(default_factory=list)
     aggregate: Optional[str] = None
     scan_type: Optional[str] = None
     warnings: List[str] = field(default_factory=list)
@@ -830,9 +794,8 @@ class Report:
 @dataclass
 class _Decision:
     rule: str
-    # Not external (public third-party): --exclude/--redact hits, Veracode-unmatched files.
     internal: bool
-    hide: bool = False  # also hide its file name in other components' paths
+    hide: bool = False
 
 
 @dataclass
@@ -878,9 +841,6 @@ def _export_hint(scan_type: Optional[str]) -> str:
     return ""
 
 
-# --------------------------------------------------------------------------- #
-# Trim steps
-# --------------------------------------------------------------------------- #
 
 
 def _check_preconditions(run: _Run) -> Set[str]:
@@ -1046,12 +1006,11 @@ def _scrub_file_paths(run: _Run) -> None:
     ``outer.jar:inner.jar``; a kept inner jar would otherwise reveal the name of
     an excluded or redacted outer jar. Only --exclude/--redact hide names.
     """
-    hidden: Dict[str, str] = {}  # hidden path -> replacement
+    hidden: Dict[str, str] = {}
     for comp, _ in run.comps:
         decision = run.removals.get(id(comp)) or run.redactions.get(id(comp))
         if not (decision and decision.hide):
             continue
-        # The component's own (most specific) path; syft:location is the outer file.
         for path in (get_property(comp, VC_FILE_PATH), get_property(comp, SYFT_VIRTUAL_PATH)):
             if path:
                 cut = max(path.rfind(sep) for sep in ("/", "\\", ":", "#")) + 1
@@ -1077,7 +1036,7 @@ def _scrub_value(value: str, hidden: Dict[str, str]) -> Optional[str]:
     The longest hidden prefix wins. Dict lookups per separator keep this
     O(len(value)) instead of O(hidden) per property.
     """
-    if value in hidden:  # syft:location:N:path names the outer file itself
+    if value in hidden:
         return hidden[value]
     end = len(value)
     while True:
@@ -1327,7 +1286,7 @@ def _set_composition(run: _Run) -> None:
             for k in lists:
                 comp[k] = [r for r in comp[k] if r != run.root_ref]
             if not any(comp.get(k) for k in ("assemblies", "dependencies", "vulnerabilities")):
-                continue  # it described only the root; replaced below
+                continue
         kept.append(comp)
     kept.append({
         "aggregate": aggregate,
@@ -1347,10 +1306,9 @@ def _update_metadata(bom: Dict[str, Any]) -> None:
     metadata["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     tools = metadata.get("tools")
     if tools is None:
-        # 1.4: array form only; 1.5+: object form.
         tools = [] if bom.get("specVersion") == "1.4" else {"components": []}
         metadata["tools"] = tools
-    if isinstance(tools, list):  # keep the input's form; the two forms cannot be mixed
+    if isinstance(tools, list):
         if not any(isinstance(t, dict) and t.get("name") == TOOL_NAME
                    and t.get("version") == __version__ for t in tools):
             tools.append({"name": TOOL_NAME, "version": __version__})
@@ -1397,9 +1355,6 @@ def trim(bom_in: Dict[str, Any], opts: TrimOptions) -> Tuple[Dict[str, Any], Rep
     return bom, run.report
 
 
-# --------------------------------------------------------------------------- #
-# Validation, output and CLI
-# --------------------------------------------------------------------------- #
 
 
 def validate(text: str, spec_version: str, fmt: str = "json") -> Optional[str]:
@@ -1545,8 +1500,6 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     """CLI entry point; returns the process exit code."""
     for stream in (sys.stdout, sys.stderr):
-        # A cp1252 console/pipe (Windows, PYTHONUTF8=0) must not crash --report
-        # after the output was written; unencodable characters become \uXXXX.
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
             try:
@@ -1578,11 +1531,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                 raise TrimError(f"cannot write XML: non-standard structure in the SBOM ({exc}); "
                                 "use --output-format json") from exc
         else:
-            try:  # allow_nan=False: NaN/Infinity (e.g. from an XML <score>NaN</score>) is not JSON
+            try:
                 text = json.dumps(out, indent=args.indent, ensure_ascii=False, allow_nan=False) + "\n"
                 try:
                     text.encode("utf-8")
-                except UnicodeEncodeError:  # lone surrogates from \uD800-style input escapes
+                except UnicodeEncodeError:
                     text = json.dumps(out, indent=args.indent, allow_nan=False) + "\n"
             except ValueError as exc:
                 raise TrimError(f"cannot write JSON: {exc}") from exc
@@ -1601,13 +1554,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     except TrimError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_INPUT
-    except RecursionError:  # deep structures that slipped past _check_shape
+    except RecursionError:
         print("error: input is nested too deeply to process", file=sys.stderr)
         return EXIT_INPUT
     if args.direct_only:
         print(CISA_WARNING, file=sys.stderr)
     if args.report:
-        print(report.format())  # includes the warnings as "Note:" lines
+        print(report.format())
     else:
         for w in report.warnings:
             print(f"warning: {w}", file=sys.stderr)
