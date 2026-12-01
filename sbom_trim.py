@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 TOOL_NAME = "sbom_trim"
 SUPPORTED_SPECS = ("1.4", "1.5", "1.6")
 REDACTED_NAME = "REDACTED"
@@ -967,10 +967,12 @@ def _decide(run: _Run, direct: Set[str]) -> None:
             run.removals[id(comp)] = _Decision(f"exclude {pat.raw}", True, hide=True)
             continue
         if (opts.drop_unmatched or opts.public_only) and is_unmatched(comp):
-            run.removals[id(comp)] = _Decision("not public (Veracode Match Type: Unmatched)", True)
+            run.removals[id(comp)] = _Decision(
+                "not public (Veracode Match Type: Unmatched)", True, hide=True
+            )
             continue
         if opts.public_only and not comp.get("purl"):
-            run.removals[id(comp)] = _Decision("not public (no purl from Veracode)", True)
+            run.removals[id(comp)] = _Decision("not public (no purl from Veracode)", True, hide=True)
             continue
         scope = comp.get("scope")
         if opts.runtime_only and scope == "excluded":
@@ -1217,12 +1219,19 @@ def _rewrite_dependencies(run: _Run) -> None:
 
 
 def _rewrite_vulnerabilities(run: _Run) -> Set[str]:
-    """Prune ``affects``; drop vulnerabilities left with nothing. Return their bom-refs."""
+    """Prune ``affects``; drop vulnerabilities left with nothing. Return their bom-refs.
+
+    Drops any ``affects[].ref`` not among the known/surviving component refs,
+    whether it was dangling in the input or became dangling this run (same
+    generic behavior as ``_rewrite_dependencies``).
+    """
     removed_vuln_refs: Set[str] = set()
     if "vulnerabilities" not in run.bom:
         return removed_vuln_refs
     hidden_refs = run.removed_refs | run.redacted_old_refs
+    known = _known_refs(run)
     redacted_hits: Dict[str, List[str]] = {}
+    dangling: Set[str] = set()
     kept = []
     for vuln in run.bom["vulnerabilities"]:
         affects = vuln.get("affects") if isinstance(vuln, dict) else None
@@ -1230,13 +1239,19 @@ def _rewrite_vulnerabilities(run: _Run) -> Set[str]:
         if isinstance(affects, list) and affects:
             new_affects, redacted_only = [], True
             for item in affects:
-                ref = item.get("ref") if isinstance(item, dict) else None
-                if ref in hidden_refs:
-                    if ref in run.redacted_old_refs:
-                        redacted_hits.setdefault(ref, []).append(vid)
+                old_ref = item.get("ref") if isinstance(item, dict) else None
+                if old_ref in hidden_refs:
+                    if old_ref in run.redacted_old_refs:
+                        redacted_hits.setdefault(old_ref, []).append(vid)
                     else:
                         redacted_only = False
                     continue
+                ref = run.remap.get(old_ref, old_ref) if isinstance(old_ref, str) else old_ref
+                if not isinstance(ref, str) or ref not in known:
+                    dangling.add(str(ref))
+                    continue
+                if isinstance(item, dict):
+                    item["ref"] = ref
                 new_affects.append(item)
             if not new_affects:
                 why = (
@@ -1256,6 +1271,11 @@ def _rewrite_vulnerabilities(run: _Run) -> Set[str]:
             f"({', '.join(sorted(set(ids))[:5])}), so it is a known library, not "
             "proprietary code. Its vulnerabilities were removed so they do not "
             "identify it; consider not redacting it."
+        )
+    if dangling:
+        run.report.warnings.append(
+            "dropped dangling ref: " + ", ".join(sorted(dangling)[:5])
+            + " (vulnerabilities[].affects[].ref not in the SBOM, present in the input)"
         )
     return removed_vuln_refs
 
