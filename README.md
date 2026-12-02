@@ -134,6 +134,13 @@ The trimmed SBOM is a new BOM (new `serialNumber` and `version`), so a VEX made 
 
 Exit codes: `0` ok, `2` input/option/output-path error (including output that can't be written as valid JSON/XML), `3` output failed schema validation (nothing written). Any other code is a bug; please report it.
 
+## Limitations
+
+- Orphan pruning and `--direct-only` need a dependency graph, present only in agent exports (`type=agent`, `srcclr scan --sbom`). REST API `type=application` and Veracode CLI output have none, so a removed component's transitive dependencies are kept.
+- `--infer-direct` is a heuristic: components with no incoming edge are treated as direct. On an incomplete graph it can misclassify a transitive dependency as direct.
+- Regex patterns (`re:`) use substring search, not whole-value match; an unanchored pattern can match more than intended.
+- Veracode CLI SBOMs record one library once per place it was found (inside the artifact, the exploded directory, `pom.xml`); the tool keeps these as separate entries rather than merging them.
+
 ## CI (GitHub Actions)
 
 Runs after the Veracode scan. Needs secrets `VERACODE_API_ID` and `VERACODE_API_KEY` for an API account with the **Results API** role. The SBOM API needs a scan from the last 13 months.
