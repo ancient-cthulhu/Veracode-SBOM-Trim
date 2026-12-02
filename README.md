@@ -8,7 +8,7 @@ Trims Veracode SCA CycloneDX SBOMs to the components you choose to keep: removes
 
 - **Built on Veracode's data.** Veracode SCA marks each component as matched to a known library or `Unmatched`. `--public-only` uses that to keep identified open-source libraries in one flag.
 - **Safe removals.** Removing a component also removes its `dependencies` entries, `dependsOn` refs, `vulnerabilities[].affects` and composition refs. Where Veracode provides the dependency graph (agent scans), its now-orphaned transitive dependencies go too.
-- **No leaks.** Redacted/excluded names are scrubbed from other components' paths; `--strip-paths` removes build paths entirely.
+- **No leaks.** Names of components removed by `--exclude`/`--redact`/`--public-only`/`--drop-unmatched` are scrubbed from other components' paths; `--strip-paths` removes build paths entirely.
 - **Valid output, every time.** Output is schema-checked (JSON schema / XSD) before writing; on failure nothing is written. Validation scales linearly (10k components in a few seconds). Every change is listed by `--report`.
 - **Drop-in for CI.** One file, Python 3.9+, standard library only, no network calls.
 
@@ -98,7 +98,7 @@ Note: the SBOM has no dependency edges (Veracode CLI `veracode sbom` / Syft outp
 | `--indent N` | Output indent (default 2). |
 | `--version` | Print the tool version and exit. |
 
-**Patterns:** shell globs matched against the whole value (`pkg:maven/com.acme/*`, `com.acme*`), or a regex with a `re:` prefix. `--exclude` wins over `--redact`. The root component is never removed.
+**Patterns:** shell globs matched against the whole value (`pkg:maven/com.acme/*`, `com.acme*`), or a regex with a `re:` prefix. Regex patterns use substring search (`re.search`), not a whole-value match — `re:com\.acme` matches anywhere in the value (e.g. `com.acme.extra` or `xcom.acme`), not only when the value equals `com.acme`; anchor with `^...$` yourself if you need the whole value to match. `--exclude` wins over `--redact`. The root component is never removed.
 
 Match exact groups: `com.veracode*` also matches the public `com.veracode.annotation` library; `pkg:maven/com.veracode/*` doesn't.
 
@@ -118,7 +118,7 @@ Veracode CLI output records each library everywhere it was found (inside the `.w
 
 ## What changes in the output
 
-- **References:** `dependencies`, `dependsOn`/`provides`, `vulnerabilities[].affects`, `compositions` and `annotations` refs to removed components are removed; refs to redacted ones are remapped. Dangling refs already in the input are dropped with a note.
+- **References:** `dependencies`, `dependsOn`/`provides`, `vulnerabilities[].affects`, `compositions` and `annotations` refs to removed components are removed; refs to redacted ones are remapped. Dangling refs — in `dependencies`/`dependsOn`/`provides` and `vulnerabilities[].affects` — whether already in the input or created by this run, are dropped with a note.
 - **Orphans:** components reachable only through removed components are removed (when there's a graph).
 - **Vulnerabilities:** entries that only affect removed components are removed. Entries on redacted components are removed too, since a CVE identifies the package.
 - **Nested paths:** paths of jars inside an excluded/redacted jar are rewritten to `.../REDACTED:inner.jar`.
